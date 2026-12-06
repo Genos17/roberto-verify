@@ -75,12 +75,14 @@
   };
 
   const bioLabel = () => {
+    if (mode === "admin_finger") return "huella dactilar";
+    if (mode === "admin_face") return "Face ID";
     if (!bm) return "huella / Face ID";
     if (bm.biometricType === "finger") return "huella dactilar";
     if (bm.biometricType === "face") return "Face ID";
     return "huella / Face ID";
   };
-  const bioIcon = () => (bm && bm.biometricType === "face") ? "🙂" : "👆";
+  const bioIcon = () => (mode === "admin_face" || (mode !== "admin_finger" && bm && bm.biometricType === "face")) ? "🙂" : "👆";
 
   function showPin(reasonNote) {
     show("bioBtn", false);
@@ -106,35 +108,49 @@
   }
 
   let busy = false;
+  let attempts = 0;
+
+  // En Android, Telegram suele devolver biometricType = "unknown" aunque el lector sea de huella
+  // (p. ej. Pixel). El tipo es solo cosmético: la prueba real es el token que Telegram guarda en el
+  // almacén seguro del móvil y solo libera tras una lectura biométrica correcta, y que el backend
+  // compara con el hash registrado. Por eso solo se rechaza un tipo EXPLÍCITAMENTE contrario.
+  function kindForMode() {
+    if (mode === "admin_finger") return "finger";
+    if (mode === "admin_face") return "face";
+    return bm.biometricType === "face" ? "face" : "finger";
+  }
 
   function authenticate() {
     if (busy) return;
     err();
-    const bioKind = bm.biometricType === "face" ? "face" : "finger";
-    if (mode === "admin_finger" && bm.biometricType !== "finger") {
-      return err("Este paso Admin exige lector de HUELLA dactilar.");
+    const bioKind = kindForMode();
+    if (mode === "admin_finger" && bm.biometricType === "face") {
+      return err("Este paso Admin exige HUELLA, pero Telegram solo ofrece Face ID en este móvil.");
     }
-    if (mode === "admin_face" && bm.biometricType !== "face") {
-      return err("Este paso Admin exige FACE ID.");
+    if (mode === "admin_face" && bm.biometricType === "finger") {
+      return err("Este paso Admin exige FACE ID, pero Telegram solo ofrece huella en este móvil.");
     }
     busy = true;
+    attempts += 1;
     $("bioBtn").textContent = "Escaneando " + bioLabel() + "...";
     const guard = setTimeout(() => {
       busy = false;
       $("bioBtn").textContent = bioIcon() + " Reintentar con " + bioLabel();
-      err("El lector tardó demasiado. Pulsa reintentar o usa tu PIN.");
+      err("El lector tardó demasiado. Pulsa reintentar" + (mode === "verify" ? " o usa tu PIN." : "."));
       if (mode === "verify") show("usePin", true);
-    }, 8000);
+    }, 15000);
 
     bm.authenticate({ reason: desc || "Verificar identidad para Roberto" }, (ok, token) => {
       clearTimeout(guard);
       busy = false;
-      $("bioBtn").textContent = bioIcon() + " Tocar para verificar con " + bioLabel();
       if (ok && token) {
+        $("bioBtn").textContent = "✅ Verificado · enviando a Roberto...";
         const t = (mode === "admin_finger" || mode === "admin_face") ? "admin_bio" : "verify";
         send({ t, tok: token, bio: bioKind });
       } else {
-        err("No se completó la lectura. Puedes reintentar o usar tu PIN.");
+        $("bioBtn").textContent = bioIcon() + " Reintentar con " + bioLabel();
+        err("No se completó la lectura (intento " + attempts + "). Limpia el sensor y pulsa reintentar" +
+            (mode === "verify" ? ", o usa tu PIN." : "."));
         if (mode === "verify") show("usePin", true);
       }
     });
